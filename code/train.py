@@ -1,67 +1,47 @@
-import argparse
-import time
-import copy
-import datetime
-from pathlib import Path
-import os
-import math
-import sys
+from args import get_args
+from dataset import init_dataset
+from model import init_model
+from trainer import Trainer
+import logging
+from metrics import MetricsComputer
 
-import torch
-from torch.optim import Adam
-import torchvision.transforms as transforms
-from torchvision import utils
-import torchvision.datasets as datasets
 
-from .unet_convnext import Unet
-
-class EMA():
-    def __init__(self, beta=0.9999):
-        super().__init__()
-        self.beta = beta
-    def update_model_average(self, ma_model, current_model):
-        for current_params, ma_params in zip(current_model.parameters(), ma_model.parameters()):
-            old_weight, up_weight = ma_params.data, current_params.data
-            ma_params.data = self.update_average(old_weight, up_weight)
-    def update_average(self, old, new):
-        if old is None:
-            return new
-        return old * self.beta + (1 - self.beta) * new
-
-def get_args_parser():
-    parser = argparse.ArgumentParser('Alternative')
-    
-    parser.add_argument('--epochs', default=0, type=int)
-    parser.add_argument('--time_steps', default=0, type=int)
-    parser.add_argument('--batch_size', default=0, type=int)
-    parser.add_argument('--image_size', default=0, type=int)
-    parser.add_argument('--device', default='cuda:0')
-    parser.add_argument('--input_dir', default=None)
-    parser.add_argument('--output_dir', default='./output_50')
-    
-    return parser
-
-if __name__=='__main__':
-    args = get_args_parser()
-    args = args.parse_args()
-
-    device = torch.device(args.device)
-
-    transforms = transforms.Compose([
-        transforms.Resize((args.image_size, args.image_size)),
-        transforms.ToTensor()
-    ])
-
-    train_dataset = Mydataset()
-    train_sampler = torch.utils.data.RandomSampler(train_dataset)
-    train_dataloader = torch.utils.data.DataLoader(
-        train_dataset,
-        sampler = train_sampler,
-        batch_size  = args.batch_size,
-        drop_last = True
+def init_logger():
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S'
     )
 
-    model = Unet(
-        dim = args.image_size
-    ).to(device)
 
+def main():
+    init_logger()
+    logger = logging.getLogger(__name__)
+
+    model_args, data_args, training_args = get_args()
+
+    logger.info("Initializing model")
+    model = init_model(model_args, device=training_args.device)
+
+    logger.info("Initializing dataset")
+    train_dataset, eval_dataset = init_dataset(data_args, seed=training_args.seed)
+
+    # compute_metrics = MetricsComputer(
+    #     lpips_model_path=data_args.lpips_model_path, 
+    #     device=training_args.device
+    # )
+
+    logger.info("Starting training process")
+    trainer = Trainer(
+        diffusion=model,
+        training_args=training_args,
+        train_dataset=train_dataset,
+        test_dataset=eval_dataset,
+        # compute_metrics=compute_metrics
+    )
+
+    trainer.train()
+
+
+if __name__ == '__main__':
+    main()

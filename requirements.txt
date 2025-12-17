@@ -3,3 +3,11 @@ Pillow
 transformers[torch]
 datasets
 accelerate
+einops
+safetensors
+tqdm
+tensorboard
+scikit-image
+lpips
+pytorch-fid
+torchmetrics[image]
