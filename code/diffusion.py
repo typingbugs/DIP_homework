@@ -37,14 +37,6 @@ class Diff(nn.Module):
         self.n_timestep = n_timestep
         self.cosine_s = cosine_s
         self.loss_fn = loss_fn
-        
-        # 预先注册所有 buffer（初始为空，后续会被填充）
-        self.register_buffer('gammas', None)
-        self.register_buffer('sqrt_recip_gammas', None)
-        self.register_buffer('sqrt_recipm1_gammas', None)
-        self.register_buffer('posterior_log_variance_clipped', None)
-        self.register_buffer('posterior_mean_coef1', None)
-        self.register_buffer('posterior_mean_coef2', None)
 
     def set_new_noise_schedule(self, device):
         to_torch = partial(torch.tensor, dtype= torch.float32, device = device)
@@ -59,7 +51,6 @@ class Diff(nn.Module):
         gammas = np.cumprod(alphas, axis=0)
         gammas_prev = np.append(1., gammas[:-1])
 
-        # 使用 register_buffer 的方式更新，确保 DDP 能正确同步
         self.gammas = to_torch(gammas)
         self.sqrt_recip_gammas = to_torch(np.sqrt(1. / gammas))
         self.sqrt_recipm1_gammas = to_torch(np.sqrt(1. / gammas - 1))
@@ -115,41 +106,34 @@ class Diff(nn.Module):
 
         assert self.num_timesteps > sample_num, 'num_timesteps must greater than sample_num'
         sample_inter = (self.num_timesteps//sample_num)
-
+        
         y_t = default(y_t, lambda: torch.randn_like(y_cond))
         ret_arr = y_t
         for i in tqdm(reversed(range(0, self.num_timesteps)), desc='sampling loop time step', total=self.num_timesteps):
             t = torch.full((b,), i, device=y_cond.device, dtype=torch.long)
             y_t = self.p_sample(y_t, t, y_cond=y_cond)
             if mask is not None:
-                # 严格符合论文公式(9): x_{s-1} = p_m ⊙ x^{unknown}_{s-1} + (1 - p_m)
-                # 确保(1 - mask)区域（白色背景）保持为常数1
-                y_t = y_t * mask + (1.0 - mask)
+                y_t = y_0*(1.-mask) + mask*y_t
         return y_t, ret_arr
 
     def forward(self, y_0, y_cond=None, mask=None, noise=None):
         # sampling from p(gammas)
         b, *_ = y_0.shape
         t = torch.randint(1, self.num_timesteps, (b,), device=y_0.device).long()
-        gamma_t1 = extract(self.gammas, t-1, x_shape=(1, 1))
-        sqrt_gamma_t2 = extract(self.gammas, t, x_shape=(1, 1))
-        # 在 gamma_t1 和 sqrt_gamma_t2 之间均匀采样
-        sample_gammas = (gamma_t1 + torch.rand_like(gamma_t1) * (sqrt_gamma_t2 - gamma_t1)).view(b, -1)
+        gamma_t1 = extract(self.gammas, t - 1, x_shape=(1, 1))
+        gamma_t2 = extract(self.gammas, t, x_shape=(1, 1))
+        # 连续采样 gamma ∈ [gamma_t, gamma_{t-1}]
+        u = torch.rand((b, 1), device=y_0.device)
+        sample_gammas = gamma_t2 + u * (gamma_t1 - gamma_t2)
 
         noise = default(noise, lambda: torch.randn_like(y_0))
         y_noisy = self.q_sample(
             y_0=y_0, sample_gammas=sample_gammas.view(-1, 1, 1, 1), noise=noise)
 
         if mask is not None:
-            # 预测噪声
-            noise_hat = self.denoise_fn(torch.cat([y_cond, y_noisy], dim=1), sample_gammas)
-            # 从噪声预测图像重建 (严格符合论文公式: y_0_hat = predict_start_from_noise)
-            y_0_hat = self.predict_start_from_noise(
-                y_noisy, t=t, noise=noise_hat)
-            # 只在mask区域计算图像空间的L1损失 (严格符合论文公式(7))
-            loss = self.loss_fn(mask * y_0_hat, mask * y_0)
+            noise_hat = self.denoise_fn(torch.cat([y_cond, y_noisy*mask+(1.-mask)*y_0], dim=1), sample_gammas)
+            loss = self.loss_fn(mask*noise, mask*noise_hat)
         else:
             noise_hat = self.denoise_fn(torch.cat([y_cond, y_noisy], dim=1), sample_gammas)
             loss = self.loss_fn(noise, noise_hat)
         return loss
-

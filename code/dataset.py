@@ -16,13 +16,13 @@ def build_hf_dataset(data_root):
     for idx, eroded_path in enumerate(eroded_files):
         filename = eroded_path.name
         real_path = real_dir / filename.replace('eroded', 'real')
-        noise_path = noise_dir / filename.replace('eroded', 'mask')
-        if real_path.exists() and noise_path.exists():
+        mask_path = noise_dir / filename.replace('eroded', 'mask')
+        if real_path.exists() and mask_path.exists():
             data.append({
                 "idx": idx,
                 "eroded_path": str(eroded_path),
                 "real_path": str(real_path),
-                "noise_path": str(noise_path),
+                "mask_path": str(mask_path),
             })
 
     print(f"Found {len(data)} samples in dataset at {data_root}")
@@ -36,17 +36,20 @@ def hf_transform(batch, image_size):
         transforms.Normalize(mean=[0.5], std=[0.5])  # 归一化到[-1, 1]（灰度图单通道）
     ])
 
+    mask_tf = transforms.Compose([
+        transforms.Resize((image_size, image_size)),
+        transforms.ToTensor()                  # [0,1]，不 normalize
+    ])
+
     eroded = [transform_fn(Image.open(str(p)).convert("L")) for p in batch["eroded_path"]]
     real = [transform_fn(Image.open(str(p)).convert("L")) for p in batch["real_path"]]
-    noise = [transform_fn(Image.open(str(p)).convert("L")) for p in batch["noise_path"]]
-
-    mask_white = [(e > 0).float() for e in eroded]
+    raw_mask = [mask_tf(Image.open(str(p)).convert("L")) for p in batch["eroded_path"]]
+    mask = [(e < 0.5).float() for e in raw_mask]  # 掩码：1表示要修复的侵蚀区域，0表示已知区域
 
     return {
         "y_cond": eroded,
         "y_0": real,
-        "noise": noise,
-        "mask": mask_white,
+        "mask": mask,
     }
     
 

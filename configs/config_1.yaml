@@ -1,0 +1,22 @@
+# model
+time_steps: 1000
+
+# data
+image_size: 224
+input_dir: data/processed_dataset/data
+lpips_model_path: data/evaluation_model/alexnet-owt-7be5be79.pth
+
+# training
+output_dir: data/output/config_1/
+num_train_epochs: 20
+per_device_train_batch_size: 16
+gradient_accumulation_steps: 16
+learning_rate: 1.0e-4
+device: cuda
+save_steps: 50
+logging_steps: 2
+ema_decay: 0.9999
+warmup_steps: 10
+eval_steps: 20
+mixed_precision: fp16
+per_device_eval_batch_size: 32

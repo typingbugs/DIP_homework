@@ -66,19 +66,22 @@ class Trainer:
         # 优化器
         self.optimizer = AdamW(diffusion.parameters(), lr=training_args.learning_rate, betas=(0.9, 0.999), eps=1e-8)
 
+        # 使用 Accelerator 包装模型、优化器、数据加载器
+        self.diffusion, self.optimizer, self.train_dataloader, self.test_dataloader = \
+            self.accelerator.prepare(
+                self.diffusion, self.optimizer, self.train_dataloader, self.test_dataloader
+            )
+        
+        num_update_steps_per_epoch = len(self.train_dataloader) // self.accelerator.gradient_accumulation_steps
+        self.num_training_steps = self.training_args.num_train_epochs * num_update_steps_per_epoch
+
         # 学习率调度器（使用实际优化步数）
         self.scheduler = get_cosine_schedule_with_warmup(
             self.optimizer,
             num_warmup_steps=training_args.warmup_steps,
-            num_training_steps=self.num_train_epochs * len(self.train_dataloader)
+            num_training_steps=self.num_training_steps
         )
-
-        # 使用 Accelerator 包装模型、优化器、数据加载器
-        self.diffusion, self.optimizer, self.train_dataloader, self.test_dataloader, self.scheduler = \
-            self.accelerator.prepare(
-                self.diffusion, self.optimizer, self.train_dataloader, self.test_dataloader, self.scheduler
-            )
-
+        
         # 在 accelerator.prepare 之后设置噪声调度，确保 buffer 在正确的设备上
         self.accelerator.unwrap_model(self.diffusion).set_new_noise_schedule(self.device)
 
@@ -91,13 +94,9 @@ class Trainer:
         
         self.global_step = 0
 
-    def train(self):
-        # 计算实际的优化步数（考虑梯度累积）
-        num_update_steps_per_epoch = len(self.train_dataloader) // self.training_args.gradient_accumulation_steps
-        total_steps = self.num_train_epochs * num_update_steps_per_epoch
-        
+    def train(self):       
         training_pbar = tqdm(
-            total=total_steps, 
+            total=self.num_training_steps, 
             desc="Training", 
             disable=not self.accelerator.is_main_process
         )
@@ -110,12 +109,11 @@ class Trainer:
                     y_cond = batch['y_cond']   # 侵蚀后的图像
                     y_0 = batch['y_0']          # 真实目标图像
                     mask = batch['mask']        # 掩码
-                    noise = batch['noise']      # 噪声
                     
                     self.optimizer.zero_grad()
                     
                     # 前向传播计算损失
-                    loss = self.diffusion(y_0=y_0, y_cond=y_cond, mask=mask, noise=noise)
+                    loss = self.diffusion(y_0=y_0, y_cond=y_cond, mask=mask)
                     
                     # 反向传播 (使用 accelerator)
                     self.accelerator.backward(loss)
@@ -125,7 +123,8 @@ class Trainer:
                         self.accelerator.clip_grad_norm_(self.diffusion.parameters(), max_norm=1.0)
                     
                     self.optimizer.step()
-                    self.scheduler.step()
+                    if self.accelerator.sync_gradients:
+                        self.scheduler.step()
                 
                 # 只在梯度同步时（即真正完成一次优化步骤后）更新计数和记录
                 if self.accelerator.sync_gradients:
@@ -182,9 +181,8 @@ class Trainer:
                 y_cond_batch = batch['y_cond']   # 侵蚀后的图像
                 y_0_batch = batch['y_0']          # 真实目标图像
                 mask_batch = batch['mask']        # 掩码
-                noise_batch = batch['noise']            # 噪声
 
-                loss = self.diffusion(y_0=y_0_batch, y_cond=y_cond_batch, mask=mask_batch, noise=noise_batch)
+                loss = self.diffusion(y_0=y_0_batch, y_cond=y_cond_batch, mask=mask_batch)
                 avg_scores['loss'] += loss.item()
 
                 # y_t, _ = self.diffusion.restoration(y_cond_batch, mask=mask_batch)
